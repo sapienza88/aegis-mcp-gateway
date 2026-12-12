@@ -40,8 +40,8 @@ tools:
   jdbc_list_schemas: {class: READ}
   jdbc_list_tables:
     class: READ
-    resources: [{type: "hive:schema", pointer: /schema, required: false}]
+    resources: [{type: "hive:schema", pointer: /schema}]
   jdbc_describe_table:
     class: READ
-    resources: [{type: "hive:table", pointer: /table}]
+    resources: [{type: "hive:schema", pointer: /schema}, {type: "hive:table", pointer: /table}]
   jdbc_run_query: {class: READ}
