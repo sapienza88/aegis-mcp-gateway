@@ -16,12 +16,33 @@
 package io.github.vaquarkhan.aegis.source.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Proxy;
+import java.sql.DatabaseMetaData;
 import org.junit.jupiter.api.Test;
 
 final class JdbcIdentifierSupportWildcardTest {
+
+  private static DatabaseMetaData metaData(
+      boolean upper, boolean lower, boolean mixed, boolean supportsMixed, String escape) {
+    return (DatabaseMetaData)
+        Proxy.newProxyInstance(
+            DatabaseMetaData.class.getClassLoader(),
+            new Class<?>[] {DatabaseMetaData.class},
+            (proxy, method, args) ->
+                switch (method.getName()) {
+                  case "storesUpperCaseIdentifiers" -> upper;
+                  case "storesLowerCaseIdentifiers" -> lower;
+                  case "storesMixedCaseIdentifiers" -> mixed;
+                  case "supportsMixedCaseIdentifiers" -> supportsMixed;
+                  case "getSearchStringEscape" -> escape;
+                  default -> throw new UnsupportedOperationException(method.getName());
+                });
+  }
 
   @Test
   void escapesPercentAndUnderscoreWildcards() throws Exception {
@@ -61,5 +82,82 @@ final class JdbcIdentifierSupportWildcardTest {
             () -> support.prepareExactPatternField("aegis_orders%1", "table"));
     assertTrue(tableEx.getMessage().contains("table"));
     assertTrue(tableEx.getMessage().contains("no usable search escape"));
+  }
+
+  @Test
+  void resolvesCaseModesAndRejectsAmbiguousMetadataFlags() throws Exception {
+    JdbcIdentifierSupport upper =
+        JdbcIdentifierSupport.from(metaData(true, false, false, false, "\\"));
+    assertEquals(JdbcIdentifierSupport.CaseMode.UPPER, upper.caseMode());
+    assertEquals('\\', upper.usableEscape());
+
+    JdbcIdentifierSupport lower =
+        JdbcIdentifierSupport.from(metaData(false, true, false, false, "/"));
+    assertEquals(JdbcIdentifierSupport.CaseMode.LOWER, lower.caseMode());
+    assertEquals('/', lower.usableEscape());
+
+    JdbcIdentifierSupport mixed =
+        JdbcIdentifierSupport.from(metaData(false, false, true, false, null));
+    assertEquals(JdbcIdentifierSupport.CaseMode.PRESERVE, mixed.caseMode());
+    assertNull(mixed.usableEscape());
+
+    JdbcIdentifierSupport fallbackPreserve =
+        JdbcIdentifierSupport.from(metaData(false, false, false, true, "\\"));
+    assertEquals(JdbcIdentifierSupport.CaseMode.PRESERVE, fallbackPreserve.caseMode());
+
+    assertThrows(
+        JdbcIdentifierSupport.MetadataRuleException.class,
+        () -> JdbcIdentifierSupport.from(metaData(true, true, false, false, "\\")));
+    assertThrows(
+        JdbcIdentifierSupport.MetadataRuleException.class,
+        () -> JdbcIdentifierSupport.from(metaData(false, false, false, false, "\\")));
+  }
+
+  @Test
+  void parsesSearchEscapeAndNormalizesEdgeInputs() throws Exception {
+    assertNull(JdbcIdentifierSupport.parseSearchEscape(null));
+    assertNull(JdbcIdentifierSupport.parseSearchEscape(""));
+    assertNull(JdbcIdentifierSupport.parseSearchEscape("\\\\"));
+    assertNull(JdbcIdentifierSupport.parseSearchEscape("a"));
+    assertNull(JdbcIdentifierSupport.parseSearchEscape("\u0000"));
+    assertNull(JdbcIdentifierSupport.parseSearchEscape("%"));
+    assertNull(JdbcIdentifierSupport.parseSearchEscape("_"));
+    assertEquals('\\', JdbcIdentifierSupport.parseSearchEscape("\\"));
+
+    JdbcIdentifierSupport preserve =
+        new JdbcIdentifierSupport(JdbcIdentifierSupport.CaseMode.PRESERVE, '\\');
+    assertNull(preserve.normalize(null));
+    assertEquals("MiXeD", preserve.normalize("MiXeD"));
+    assertNull(preserve.prepareExactPatternField(null, "schema"));
+    assertEquals("", preserve.prepareExactPatternField("", "schema"));
+    assertEquals("PlainName", preserve.prepareExactPatternField("PlainName", "table"));
+  }
+
+  @Test
+  void compilesAndMatchesNamePatternsAndExactFields() throws Exception {
+    JdbcIdentifierSupport support =
+        new JdbcIdentifierSupport(JdbcIdentifierSupport.CaseMode.UPPER, '\\');
+
+    JdbcIdentifierSupport.CompiledNamePattern defaultAll = support.compileNamePattern(null);
+    assertEquals("%", defaultAll.jdbcPattern());
+    assertTrue(support.matchesNamePattern(defaultAll, "anything"));
+    assertFalse(support.matchesNamePattern(defaultAll, null));
+
+    JdbcIdentifierSupport.CompiledNamePattern scoped = support.compileNamePattern("ord_2026%");
+    assertEquals("ORD_2026%", scoped.jdbcPattern());
+    assertTrue(support.matchesNamePattern(scoped, "ords2026_eu"));
+    assertFalse(support.matchesNamePattern(scoped, "ord_2025"));
+
+    assertThrows(
+        JdbcIdentifierSupport.MetadataRuleException.class,
+        () -> support.compileNamePattern("ord\\_2026"));
+
+    assertTrue(support.matchesExactField(null, "ANY"));
+    assertTrue(support.matchesExactField("", null));
+    assertTrue(support.matchesExactField("", ""));
+    assertFalse(support.matchesExactField("", "PUBLIC"));
+    assertFalse(support.matchesExactField("PUBLIC", null));
+    assertTrue(support.matchesExactField("public", "PUBLIC"));
+    assertFalse(support.matchesExactField("public", "PRIVATE"));
   }
 }
